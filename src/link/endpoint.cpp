@@ -83,9 +83,18 @@ namespace srouter::link
         if (router.is_service_node)
             inbound_alpn.emplace({RELAY_ALPN, CLIENT_ALPN, BOOTSTRAP_ALPN});
 
+        const auto& links = router.config().links;
+
         std::optional<quic::opt::max_udp_payload> max_udp_payload;
-        if (auto cap = router.config().links.max_udp_payload)
-            max_udp_payload.emplace(*cap);
+        if (links.max_udp_payload)
+            max_udp_payload.emplace(*links.max_udp_payload);
+
+        std::optional<quic::opt::allow_gro> gro;
+        if (links.gro)
+            gro.emplace();
+        std::optional<quic::opt::allow_gso> gso;
+        if (links.gso)
+            gso.emplace();
 
         endpoint = quic::Endpoint::endpoint(
             *loop,
@@ -102,7 +111,10 @@ namespace srouter::link
             inbound_alpn,
             quic::opt::outbound_alpns{{router.is_service_node ? RELAY_ALPN : CLIENT_ALPN}},
             quic::opt::enable_datagrams{quic::Splitting::ACTIVE}.queue_limit(2'000'000),
-            max_udp_payload);
+            max_udp_payload,
+            links.socket_buffers,
+            gro,
+            gso);
 
         tls_creds->enable_outbound_0rtt(
             [this](
@@ -187,7 +199,8 @@ namespace srouter::link
 
             endpoint->listen(
                 tls_creds,
-                quic::opt::idle_timeout{router.is_service_node ? RELAY_INBOUND_IDLE_TIMEOUT : CLIENT_IDLE_TIMEOUT});
+                quic::opt::idle_timeout{router.is_service_node ? RELAY_INBOUND_IDLE_TIMEOUT : CLIENT_IDLE_TIMEOUT},
+                links.congestion_control);
         }
     }
 
@@ -274,6 +287,7 @@ namespace srouter::link
                     pending_outbound.erase(pit);
                 }
                 relay_bidir.erase(rid);
+                unreachable_since.erase(rid);
                 log::debug(logcat, "Dropped connection to deregistered node {}", rid);
             }
             else
@@ -377,6 +391,22 @@ namespace srouter::link
         if (include_pending and pending_outbound.contains(relay))
             return true;
         return false;
+    }
+
+    bool Endpoint::relay_unreachable(const RouterID& relay) const
+    {
+        if (relay_conns.contains(relay))
+            return false;
+        auto it = unreachable_since.find(relay);
+        return it != unreachable_since.end() && std::chrono::steady_clock::now() - it->second >= UNREACHABLE_AFTER;
+    }
+
+    void Endpoint::note_connect_failure(const RouterID& relay)
+    {
+        // An attempt can fail after the relay has connected to us inbound (e.g. if its advertised
+        // port forwards to a different relay); that says nothing about whether it is reachable.
+        if (router.is_service_node && !relay_conns.contains(relay))
+            unreachable_since.try_emplace(relay, std::chrono::steady_clock::now());
     }
 
     void Endpoint::shutdown()
@@ -486,7 +516,8 @@ namespace srouter::link
                 quic::RemoteAddress{rid.to_view(), rc.addr()},
                 tls_creds,
                 quic::opt::keep_alive{router.is_service_node ? RELAY_OUTBOUND_KEEP_ALIVE : CLIENT_KEEP_ALIVE},
-                quic::opt::idle_timeout{router.is_service_node ? RELAY_OUTBOUND_IDLE_TIMEOUT : CLIENT_IDLE_TIMEOUT});
+                quic::opt::idle_timeout{router.is_service_node ? RELAY_OUTBOUND_IDLE_TIMEOUT : CLIENT_IDLE_TIMEOUT},
+                router.config().links.congestion_control);
 
             auto control_stream = make_control(*conn, rid, router.is_service_node ? RELAY_ALPN : CLIENT_ALPN);
 
@@ -693,6 +724,7 @@ namespace srouter::link
             relcon.set_conn(std::move(conn), true);
             if (relcon.outbound)
                 relay_bidir[*rid] = srouter::time_now_ms();
+            unreachable_since.erase(*rid);
 
             log::debug(
                 logcat,
@@ -739,6 +771,7 @@ namespace srouter::link
             relcon.set_conn(std::move(pit->second), false);
             if (relcon.inbound)
                 relay_bidir[rid] = srouter::time_now_ms();
+            unreachable_since.erase(rid);
 
             log::debug(
                 logcat,
@@ -888,6 +921,7 @@ namespace srouter::link
                         rid->to_network_address(true),
                         ec);
                     pending_outbound.erase(it);
+                    note_connect_failure(*rid);
                     found = true;
                 }
 
@@ -943,6 +977,7 @@ namespace srouter::link
                     && it->second->conn && it->second->conn->reference_id() == conn_refid)
                 {
                     pending_outbound.erase(it);
+                    note_connect_failure(*rid);
                     found = true;
                 }
             }
@@ -968,7 +1003,10 @@ namespace srouter::link
     // Establish a no-creds, no-0rtt, bootstrap or relay-testing (client ALPN) connection.
     static auto testcat = log::Cat("testing");
     std::pair<std::shared_ptr<quic::Connection>, std::shared_ptr<quic::BTRequestStream>> special_connect_impl(
-        quic::Endpoint& endpoint, const RelayContact& rc, std::string_view alpn)
+        quic::Endpoint& endpoint,
+        const RelayContact& rc,
+        std::string_view alpn,
+        quic::opt::congestion_control congestion_control)
     {
         std::pair<std::shared_ptr<quic::Connection>, std::shared_ptr<quic::BTRequestStream>> ret;
         auto& [conn, control] = ret;
@@ -986,6 +1024,7 @@ namespace srouter::link
             quic::RemoteAddress{rc.router_id().to_view(), rc.addr()},
             quic::opt::idle_timeout{BOOTSTRAP_IDLE_TIMEOUT},
             quic::opt::outbound_alpn(alpn),
+            congestion_control,
             [bs](quic::Connection& conn) {
                 log::debug(
                     bs ? logcat : testcat,
@@ -1000,9 +1039,8 @@ namespace srouter::link
                         bs ? logcat : testcat,
                         bs ? log::Level::warn : log::Level::debug,
                         "{} while connecting to {} {} @ {}",
-                        ec == static_cast<uint64_t>(NGTCP2_ERR_HANDSHAKE_TIMEOUT)
-                            ? "Connection timeout"
-                            : "An error occurred (ec={})"_format(ec),
+                        ec == quic::CONN_HANDSHAKE_TIMEOUT ? "Connection timeout"
+                                                           : "An error occurred (ec={})"_format(ec),
                         bs ? "bootstrap" : "testee",
                         RouterID{conn.remote_key().first<32>()}.to_network_address(true),
                         conn.remote());
@@ -1022,13 +1060,13 @@ namespace srouter::link
     std::pair<std::shared_ptr<quic::Connection>, std::shared_ptr<quic::BTRequestStream>> Endpoint::bootstrap_connect(
         const RelayContact& rc)
     {
-        return special_connect_impl(*endpoint, rc, BOOTSTRAP_ALPN);
+        return special_connect_impl(*endpoint, rc, BOOTSTRAP_ALPN, router.config().links.congestion_control);
     }
 
     std::pair<std::shared_ptr<quic::Connection>, std::shared_ptr<quic::BTRequestStream>>
     Endpoint::testing_client_connect(const RelayContact& rc)
     {
-        return special_connect_impl(*endpoint, rc, CLIENT_ALPN);
+        return special_connect_impl(*endpoint, rc, CLIENT_ALPN, router.config().links.congestion_control);
     }
 
 }  // namespace srouter::link

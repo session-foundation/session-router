@@ -29,7 +29,6 @@ namespace
     {
         // bool options
         bool help = false;
-        bool version = false;
         bool relay = false;
 
         std::filesystem::path config;
@@ -330,13 +329,15 @@ namespace
         command_line_options options{};
 
         // flags: boolean values in command_line_options struct
-        cli.add_flag("--version", options.version, "Session Router version");
+        // Handled during parsing (CLI11 exits with the version string), so it works without the
+        // otherwise-required --config.
+        cli.set_version_flag("--version", srouter::VERSION_FULL, "Session Router version");
         cli.add_flag(
             "-r,--relay", options.relay, "Run Session Router as a relay (service node) instead of as a client");
 
         // options: string
-        cli.add_option("config,-c,--config", options.config, "Path to session-router.ini configuration file")
-            ->required();
+        auto* config =
+            cli.add_option("config,-c,--config", options.config, "Path to session-router.ini configuration file");
 
         cli.add_option(
             "-l,--log-levels",
@@ -345,9 +346,16 @@ namespace
 
         if constexpr (srouter::platform::is_windows)
         {
-            cli.add_flag("--install", options.win_install, "Install win32 daemon to SCM");
-            cli.add_flag("--remove", options.win_remove, "Remove win32 daemon from SCM");
+            auto* install = cli.add_flag("--install", options.win_install, "Install win32 daemon to SCM");
+            auto* remove = cli.add_flag("--remove", options.win_remove, "Remove win32 daemon from SCM");
+            // Installing or removing the service needs no config, so on Windows a config is only one
+            // of three things we can be asked to do.
+            auto* mode = cli.add_option_group("mode");
+            mode->add_options(config, install, remove);
+            mode->require_option(1);
         }
+        else
+            config->required();
 
         try
         {
@@ -360,12 +368,6 @@ namespace
 
         try
         {
-            if (options.version)
-            {
-                std::cout << srouter::VERSION_FULL << std::endl;
-                return 0;
-            }
-
             if constexpr (srouter::platform::is_windows)
             {
                 if (options.win_install)
@@ -472,7 +474,6 @@ namespace
 
             signal(SIGINT, handle_signal);
             signal(SIGTERM, handle_signal);
-            signal(SIGKILL, handle_signal);
         }
         catch (srouter::util::bind_socket_error& ex)
         {

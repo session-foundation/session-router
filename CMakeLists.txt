@@ -26,7 +26,7 @@ if(SROUTER_DAEMON AND NOT SROUTER_FULL)
 endif()
 
 
-option(SROUTER_VERSION_SO "Add the project version to the shared library filename, e.g. libsession-router1.2.3.so instead of libsession-router.so" OFF)
+option(SROUTER_VERSION_SO "Add the project major.minor version to the shared library filename, e.g. libsessionrouter.so.1.2 instead of libsessionrouter.so" OFF)
 
 set(LANGS C CXX ASM)
 if(APPLE AND SROUTER_DAEMON)
@@ -45,7 +45,7 @@ endif()
 
 
 project(session-router
-    VERSION 1.1.0
+    VERSION 1.1.1
     DESCRIPTION "Session Router - IP packet onion router"
     LANGUAGES ${LANGS})
 
@@ -60,7 +60,6 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake")
 include(cmake/session-deps/Deps.cmake)
 
 # Core options
-option(SROUTER_AVX2 "enable avx2 code" OFF)
 option(SROUTER_NATIVE_BUILD "optimise for host system and FPU" ON)
 option(SROUTER_XSAN "use sanitiser, if your system has it (requires -DCMAKE_BUILD_TYPE=Debug)" OFF)
 option(SROUTER_JEMALLOC "Link to jemalloc for memory allocations, if found (requires non-static build)" ON)
@@ -129,20 +128,9 @@ macro_ensure_out_of_source_build("${PROJECT_NAME} requires an out-of-source buil
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 include(cmake/unix.cmake)
+include(cmake/check_target_condition.cmake)
 
-if(NOT WIN32)
-  if(IOS OR ANDROID)
-    set(NON_PC_TARGET ON)
-  else()
-    include(TargetArch)
-    target_architecture(COMPILE_ARCH)
-    if(COMPILE_ARCH MATCHES i386 OR COMPILE_ARCH MATCHES x86_64)
-      set(NON_PC_TARGET OFF)
-    else()
-      set(NON_PC_TARGET ON)
-    endif()
-  endif()
-endif()
+check_target_condition(SROUTER_TARGET_X86 "defined(__x86_64__) || defined(__i386__)")
 
 set(warning_flags -Wall -Wextra -Wno-unknown-pragmas -Wno-unused-function -Werror=vla)
 
@@ -190,13 +178,9 @@ if(NOT APPLE)
     else()
       add_compile_options(-march=native -mtune=native)
     endif()
-  elseif(NOT NON_PC_TARGET)
-    if (SROUTER_AVX2)
-      add_compile_options(-march=haswell -mtune=haswell -mfpmath=sse)
-    else()
-      # Public binary releases
-      add_compile_options(-march=nocona -mtune=haswell -mfpmath=sse)
-    endif()
+  # Android's NDK picks the CPU baseline for each ABI itself.
+  elseif(SROUTER_TARGET_X86 AND NOT ANDROID)
+    add_compile_options(-march=nocona -mtune=haswell -mfpmath=sse)
   endif()
 endif()
 

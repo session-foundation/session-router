@@ -39,6 +39,7 @@ session_router_add_library(session-router-cryptography
   crypto/crypto.cpp
   crypto/key_manager.cpp
   crypto/keys.cpp
+  crypto/mlkem768.cpp
   crypto/session_keys.cpp
 )
 
@@ -54,8 +55,6 @@ endif()
 # needed by vpn/ router/ rpc/ handlers/ net/ link/
 session_router_add_library(session-router-core-utils
   handlers/session.cpp
-
-  messages/common.cpp
 )
 
 session_router_add_library(session-router-core
@@ -68,6 +67,7 @@ session_router_add_library(session-router-core
   router/router.cpp
 
   session/session.cpp
+  session/tcp_tunnel.cpp
 )
 
 if (SROUTER_FULL)
@@ -175,7 +175,6 @@ if (SROUTER_FULL)
       win32/service_manager.cpp
       win32/exec.cpp
       win32/dll.cpp
-      win32/exception.cpp
       win32/wintun.cpp
       win32/windivert.cpp)
     target_include_directories(session-router-platform PRIVATE ${CMAKE_BINARY_DIR}/wintun/include/ ${CMAKE_BINARY_DIR}/WinDivert-${WINDIVERT_VERSION}/include/)
@@ -292,10 +291,12 @@ target_link_libraries(session-router-core-utils
 
 target_link_libraries(session-router-cryptography
   PRIVATE
-  mlkem_native::mlkem768
-  PUBLIC
+  mlkem768_baseline
   session-router-libcrypt
 )
+if(TARGET mlkem768_avx2)
+  target_link_libraries(session-router-cryptography PRIVATE mlkem768_avx2)
+endif()
 
 if(SROUTER_FULL)
   target_link_libraries(session-router-exit-auth PUBLIC session-router-core-utils session-router-cryptography)
@@ -378,9 +379,9 @@ if(BUILD_SHARED_LIBS AND SROUTER_VERSION_SO)
   if(SROUTER_FULL)
     list(APPEND _srtr_libs libsessionrouter)
   endif()
+  # Releases with the same major.minor version are ABI compatible; an ABI break bumps one of them.
   set_target_properties(${_srtr_libs} PROPERTIES
-    VERSION "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_PATCH}"
-    SOVERSION "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_PATCH}")
+    SOVERSION "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}")
 endif()
 
 if(NOT APPLE)
@@ -397,6 +398,23 @@ if(NOT APPLE)
   if(SROUTER_FULL)
     install(TARGETS libsessionrouter ${_srtr_lib_kind} DESTINATION ${_srtr_lib_dest}
       COMPONENT libsessionrouter)
+  endif()
+
+  # Development files only for shared builds: the .pc files don't list the dependencies that linking
+  # a static library would also need.
+  if(BUILD_SHARED_LIBS AND NOT WIN32)
+    install(DIRECTORY ${PROJECT_SOURCE_DIR}/include/session DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+      COMPONENT libsessionrouter-dev
+      FILES_MATCHING PATTERN "*.hpp")
+    set(_srtr_pcs libsessionrouter-core)
+    if(SROUTER_FULL)
+      list(APPEND _srtr_pcs libsessionrouter)
+    endif()
+    foreach(pc ${_srtr_pcs})
+      configure_file(${pc}.pc.in ${pc}.pc @ONLY)
+      install(FILES ${CMAKE_CURRENT_BINARY_DIR}/${pc}.pc DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig
+        COMPONENT libsessionrouter-dev)
+    endforeach()
   endif()
 endif()
 
