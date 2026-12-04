@@ -1,0 +1,19 @@
+# This file says which submodules CI's clone step fetches; the format is described in clone/README.md
+# in session-docker-ci.  Patterns work as they do in .gitignore.  Skipping a submodule also skips
+# everything under it, and a submodule added upstream is fetched until it is listed here.
+submodules:
+  # The submodules listed here are not configured by any CI build.
+  skip:
+    # CI builds no tests: not session-router's own (SROUTER_TESTS), and not libquic's or oxen-mq's.
+    - Catch2
+    - /external/oxen-libquic/tests/CLI11
+    # CI builds only for Linux, which needs neither the iOS toolchain nor the GUI.
+    - ios-cmake
+    - /gui
+    # CI builds leave SROUTER_HIVE and SROUTER_PEERSTATS off, and only they use these.
+    - /external/pybind11
+    - /external/sqlite_orm
+    # oxen-mq uses the oxenc::oxenc and oxen::logging targets that session-router has already
+    # created, so it never configures its own copies of these.
+    - /external/oxen-mq/oxen-encoding
+    - /external/oxen-mq/oxen-logging

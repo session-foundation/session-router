@@ -56,17 +56,20 @@ def cmake_args(opts):
 def deps_with(add = [], remove = []):
     return sorted([d for d in default_deps if d not in remove] + add)
 
-def workflow(name, arch, steps, skip_packaging_branches = True):
+def workflow(name, arch, steps, skip_packaging_branches = True, clone_settings = None):
     when = {"event": events}
     if skip_packaging_branches:
         # The debian/* and ubuntu/* branches build packages, with CI configs of their own.
         when["branch"] = {"exclude": ["debian/*", "ubuntu/*"]}
-    return {
+    wf = {
         "name": name,
         "labels": {"platform": "linux/" + arch, "backend": "docker"},
         "when": [when],
         "steps": steps,
     }
+    if clone_settings:
+        wf["clone_settings"] = clone_settings
+    return wf
 
 # A build given upload_os is a static release build: it checks what the binary links to, and uploads
 # it to builds.session.codes from pushes to our own repositories.
@@ -78,7 +81,8 @@ def linux(
         session_repo = True,
         cmake = {},
         jobs = 6,
-        upload_os = None):
+        upload_os = None,
+        clone_settings = None):
     image = registry + image
     commands = [
         'echo "Building on $${CI_MACHINE}"',
@@ -116,7 +120,7 @@ def linux(
             "commands": ["./contrib/ci/static-upload.sh"],
             "when": [{"event": ["push", "tag", "manual"], "repo": "session-foundation/*"}],
         })
-    return workflow(name, arch, steps)
+    return workflow(name, arch, steps, clone_settings = clone_settings)
 
 def clang(version, distro = "Debian sid", image = "debian-sid-clang"):
     cmake = {
@@ -213,7 +217,7 @@ def main(ctx):
                 "eatmydata " + apt_get + " install --no-install-recommends -y git clang-format-19",
                 "./contrib/ci/format-verify.sh",
             ],
-        }], skip_packaging_branches = False),
+        }], skip_packaging_branches = False, clone_settings = {"recursive": False}),
 
         linux("Debian sid", "debian-sid"),
         linux("Debian sid: debug", "debian-sid", cmake = {"CMAKE_BUILD_TYPE": "Debug"}),
@@ -283,6 +287,9 @@ def main(ctx):
                 "SROUTER_WARNINGS_AS_ERRORS": True,
                 "WITH_SYSTEMD": False,
             },
+            # oxen-mq and CLI11 are used only by SROUTER_FULL and SROUTER_DAEMON, which this build
+            # turns off.
+            clone_settings = {"skip": ["/external/oxen-mq", "/external/CLI11"]},
         ),
 
         linux("Ubuntu latest", "ubuntu-rolling"),
