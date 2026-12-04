@@ -1,3 +1,9 @@
+session-router (1.1.1-5~deb13) trixie; urgency=medium
+
+  * Link jemalloc only into the daemon executables
+
+ -- Jason Rhinelander <jason@session.foundation>  Fri, 04 Dec 2026 17:36:57 -0400
+
 session-router (1.1.1-4~deb13) trixie; urgency=medium
 
   * Rebuild
