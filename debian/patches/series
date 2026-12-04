@@ -1,1 +1,2 @@
 0001-Build-bundled-dependencies-static-even-in-a-shared-b.patch
+0002-Link-jemalloc-only-into-the-daemon-executables.patch
