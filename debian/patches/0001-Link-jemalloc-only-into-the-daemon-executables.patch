@@ -1,0 +1,76 @@
+From: Jason Rhinelander <jason@imaginary.ca>
+Date: Fri, 4 Dec 2026 17:34:30 -0400
+Subject: Link jemalloc only into the daemon executables
+
+jemalloc was attached to the session-router-base interface, which
+libsessionrouter-core and libsessionrouter link publicly, so both shared
+libraries ended up with a NEEDED entry for libjemalloc.  jemalloc uses
+initial-exec TLS, which makes a library depending on it generally
+unloadable via dlopen().
+
+Look up and link jemalloc in src/daemon instead, on the executables only:
+linking the executable is enough to replace malloc for the whole process.
+---
+ CMakeLists.txt            | 14 +-------------
+ src/daemon/CMakeLists.txt | 16 ++++++++++++++++
+ 2 files changed, 17 insertions(+), 13 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index adbe139..968049c 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -62,7 +62,7 @@ include(cmake/session-deps/Deps.cmake)
+ # Core options
+ option(SROUTER_NATIVE_BUILD "optimise for host system and FPU" ON)
+ option(SROUTER_XSAN "use sanitiser, if your system has it (requires -DCMAKE_BUILD_TYPE=Debug)" OFF)
+-option(SROUTER_JEMALLOC "Link to jemalloc for memory allocations, if found (requires non-static build)" ON)
++option(SROUTER_JEMALLOC "Link the daemon binaries to jemalloc for memory allocations, if found (requires non-static build)" ON)
+ option(SROUTER_COVERAGE "generate coverage data" OFF)
+ option(SROUTER_WARNINGS_AS_ERRORS "treat all warnings as errors. turn off for development, on for release" OFF)
+ option(SROUTER_TESTS "build unit tests" OFF)
+@@ -253,18 +253,6 @@ if(WITH_SYSTEMD AND (NOT ANDROID))
+   target_compile_definitions(session-router-base INTERFACE WITH_SYSTEMD)
+ endif()
+ 
+-if(SROUTER_JEMALLOC AND NOT STATIC_LINK)
+-  pkg_check_modules(JEMALLOC jemalloc IMPORTED_TARGET)
+-  if(JEMALLOC_FOUND)
+-    target_link_libraries(session-router-base INTERFACE PkgConfig::JEMALLOC)
+-  else()
+-    message(STATUS "jemalloc not found, not linking to jemalloc")
+-  endif()
+-else()
+-  message(STATUS "jemalloc support disabled")
+-endif()
+-
+-
+ if(ANDROID)
+   target_link_libraries(session-router-base INTERFACE log)
+   target_compile_definitions(session-router-base INTERFACE ANDROID)
+diff --git a/src/daemon/CMakeLists.txt b/src/daemon/CMakeLists.txt
+index ebb72f2..1d02c8c 100644
+--- a/src/daemon/CMakeLists.txt
++++ b/src/daemon/CMakeLists.txt
+@@ -20,6 +20,22 @@ enable_lto(session-router-config)
+ set(exetargets session-router session-router-cntrl session-router-config)
+ enable_lto(${exetargets})
+ 
++# jemalloc goes on the executables only, never the libraries: jemalloc uses initial-exec TLS, so a
++# shared library that depends on it generally can't be dlopen()ed ("cannot allocate memory in static
++# TLS block").  Linking the executable alone still replaces malloc for the whole process.
++if(SROUTER_JEMALLOC AND NOT STATIC_LINK)
++  pkg_check_modules(JEMALLOC jemalloc IMPORTED_TARGET)
++  if(JEMALLOC_FOUND)
++    foreach(exe ${exetargets})
++      target_link_libraries(${exe} PRIVATE PkgConfig::JEMALLOC)
++    endforeach()
++  else()
++    message(STATUS "jemalloc not found, not linking to jemalloc")
++  endif()
++else()
++  message(STATUS "jemalloc support disabled")
++endif()
++
+ set(should_install ON)
+ set(SETCAP)
+ 
