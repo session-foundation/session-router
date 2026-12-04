@@ -20,6 +20,22 @@ enable_lto(session-router-config)
 set(exetargets session-router session-router-cntrl session-router-config)
 enable_lto(${exetargets})
 
+# jemalloc goes on the executables only, never the libraries: jemalloc uses initial-exec TLS, so a
+# shared library that depends on it generally can't be dlopen()ed ("cannot allocate memory in static
+# TLS block").  Linking the executable alone still replaces malloc for the whole process.
+if(SROUTER_JEMALLOC AND NOT STATIC_LINK)
+  pkg_check_modules(JEMALLOC jemalloc IMPORTED_TARGET)
+  if(JEMALLOC_FOUND)
+    foreach(exe ${exetargets})
+      target_link_libraries(${exe} PRIVATE PkgConfig::JEMALLOC)
+    endforeach()
+  else()
+    message(STATUS "jemalloc not found, not linking to jemalloc")
+  endif()
+else()
+  message(STATUS "jemalloc support disabled")
+endif()
+
 set(should_install ON)
 set(SETCAP)
 
