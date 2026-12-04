@@ -43,9 +43,6 @@ default_cmake = {
     "LOCAL_MIRROR": "https://builds.session.codes/deps",
 }
 
-# The build marks a tagged commit as a release, which needs the tags fetched.
-clone = [{"name": "clone", "image": "woodpeckerci/plugin-git:2", "settings": {"tags": True}}]
-
 def cmake_args(opts):
     args = []
     for k, v in opts.items():
@@ -68,7 +65,6 @@ def workflow(name, arch, steps, skip_packaging_branches = True):
         "name": name,
         "labels": {"platform": "linux/" + arch, "backend": "docker"},
         "when": [when],
-        "clone": clone,
         "steps": steps,
     }
 
