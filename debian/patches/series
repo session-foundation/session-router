@@ -1,1 +1,2 @@
 0001-Whole-archive-the-component-libraries-with-plain-lin.patch
+0002-Link-jemalloc-only-into-the-daemon-executables.patch
