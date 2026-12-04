@@ -1,3 +1,9 @@
+session-router (1.1.1-5~ubuntu2404) noble; urgency=medium
+
+  * Link jemalloc only into the daemon executables
+
+ -- Jason Rhinelander <jason@session.foundation>  Fri, 04 Dec 2026 17:37:07 -0400
+
 session-router (1.1.1-4~ubuntu2404) noble; urgency=medium
 
   * Rebuild
